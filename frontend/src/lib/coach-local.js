@@ -242,6 +242,7 @@ async function run(S, kind, opts, d, adapter) {
   const payload = payloadLib.build(S, {
     handle: await handle(), kind, intake: opts.intake, note: opts.note, refine: opts.refine, previous: opts.previous, workoutId: opts.workoutId, today: opts.today, focus: opts.focus,
     vitals: opts.vitals || null, web: useWeb, routines: opts.routines || null,
+    tz: deviceZone(),   // the phone knows its zone even when no reminder was ever set
     lang: getLang()   // what the app shows, which a profile that never picked a language does not store (#303)
   })
   const model = d.model || HTTP_PROVIDERS[d.provider].defaultModel

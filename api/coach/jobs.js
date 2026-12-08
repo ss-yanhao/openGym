@@ -117,18 +117,25 @@ export function readState(uid) {
 
 /* ---------- caps ---------- */
 
+// The per-profile cap follows the person's day, not the server's: a request at 00:30 in Tokyo
+// used to spend yesterday's allowance, and the count only reset eight hours late.
+const todayIn = tz => payloadLib.clockIn(Date.now(), tz).date;
+// What the person asking for this profile has set. Read off the state they already synced.
+export function userZone(uid) {
+  return payloadLib.zoneOf(readState(uid));
+}
 const todayISO = () => new Date().toISOString().slice(0, 10);
-function bumpDaily(uid) {
+function bumpDaily(uid, tz) {
   const rec = readUser(uid);
-  const d = todayISO();
+  const d = todayIn(tz);
   const daily = rec.daily?.date === d ? { date: d, count: rec.daily.count + 1 } : { date: d, count: 1 };
   patchUser(uid, { daily });
   return daily.count;
 }
-export function capState(uid) {
+export function capState(uid, tz = userZone(uid)) {
   const caps = cfgStore.load().caps || {};
   const rec = readUser(uid);
-  const used = rec.daily?.date === todayISO() ? rec.daily.count : 0;
+  const used = rec.daily?.date === todayIn(tz) ? rec.daily.count : 0;
   return { used, limit: caps.perProfileDaily || 0 };
 }
 // The instance-wide count is kept the same way in coach.json, not read off the job log: the
@@ -146,18 +153,18 @@ function instanceUsedToday() {
 /* ---------- status ---------- */
 
 /** What the client polls. Expiry is enforced lazily here rather than on a timer. */
-export function status(uid) {
+export function status(uid, tz = userZone(uid)) {
   const rec = readUser(uid);
   if (rec.pending && rec.pending.expiresAt && rec.pending.expiresAt < Date.now()) {
     archive(uid, rec, 'expired');
     // Same shape as every other answer: the poll that happens to be the one which expires a
     // proposal must not be the one where the client's cap readout goes undefined.
-    return { job: null, pending: null, cap: capState(uid) };
+    return { job: null, pending: null, cap: capState(uid, tz) };
   }
   return {
     job: rec.current ? { id: rec.current.id, kind: rec.current.kind, state: rec.current.state, startedAt: rec.current.startedAt } : null,
     pending: rec.pending || null,
-    cap: capState(uid),
+    cap: capState(uid, tz),
     // How the most recent job ended, so the chat can say "nothing to change" or "that failed"
     // in the Coach's own bubble rather than leaving a job that silently stopped appearing.
     last: lastOutcome(rec)
@@ -230,8 +237,10 @@ export function enqueue(uid, opts) {
   if (refusal) throw new CoachError('unprivileged', refusal);
 
   // The caps, before the bind for the same reason: a job refused for the day spends nothing.
+  // Both counts are spent and checked on the asker's day (S is already in hand above).
   const caps = cfgStore.load().caps || {};
-  const { used, limit } = capState(uid);
+  const tz = payloadLib.zoneOf(S);
+  const { used, limit } = capState(uid, tz);
   if (limit > 0 && used >= limit) throw new CoachError('cap', 'daily limit reached');
   if (caps.instanceDaily > 0 && instanceUsedToday() >= caps.instanceDaily) throw new CoachError('cap', 'this instance has reached its daily limit');
 
@@ -271,7 +280,7 @@ export function enqueue(uid, opts) {
   // Counted at enqueue, not at completion: the cap exists to bound what one profile can spend
   // of the owner's provider account, and queueing twenty jobs spends it whether or not the
   // twentieth ever finishes.
-  bumpDaily(uid);
+  bumpDaily(uid, tz);
   bumpInstanceDaily();
   queue.push(job);
   pump();
@@ -380,6 +389,9 @@ async function execute(job) {
     intake: job.intake,
     note: job.note,
     refine: job.refine,
+    // A scheduled job has no request in front of it, so it reads the zone the state already
+    // stores; the same zone the cap above was spent against.
+    tz: payloadLib.zoneOf(S),
     previous: pendingCreate?.bundle || null,
     workoutId: job.workoutId,
     today: job.today,

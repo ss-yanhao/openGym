@@ -389,6 +389,30 @@ const effortOf = S => {
 /* ---------- window + aggregates ---------- */
 const iso = d => d.toISOString().slice(0, 10);
 
+/* ---------- the reader's own day ----------
+   `today` was the server's UTC day, so a Coach opened at 00:30 in Tokyo was told it was still
+   yesterday, and nothing told the model which weekday it was: it read the date and worked the day
+   out itself, or worse, reused the day of an older answer. The zone is the IANA name the app
+   already keeps with its reminders; the phone sends it, never a probe of the server. */
+export const zoneOf = S => word(S?.reminder?.tz, 40) || word(S?.checkinReminder?.tz, 40) || null;
+// A zone the app wrote, or null: formatting one instant is how a runtime is asked whether it
+// knows the name, so a value it cannot resolve falls back instead of throwing into the payload.
+export const zoneTag = v => {
+  const z = word(v, 40);
+  if (!z) return null;
+  try { new Intl.DateTimeFormat('en-CA', { timeZone: z }).format(0); return z; } catch { return null; }
+};
+// The day and the weekday at `ms` in `zone` (0 = Sunday, the numbering plan.week and the app
+// use). The weekday is read back off the date string at noon, so it cannot disagree with `date`.
+export const clockIn = (ms, zone) => {
+  const q = new Intl.DateTimeFormat('en-CA', {
+    timeZone: zoneTag(zone) || 'UTC', hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date(ms)).reduce((o, x) => (x.type === 'literal' ? o : { ...o, [x.type]: x.value }), {});
+  const date = q.year + '-' + q.month + '-' + q.day;
+  return { date, weekday: new Date(date + 'T12:00:00Z').getUTCDay() };
+};
+
 // `since` is the last review's time: epoch ms (how lib/coach.js stores it) or an ISO string.
 export function sinceDay(at) {
   if (at == null || at === '') return null;
@@ -620,12 +644,14 @@ export function workoutMeta(S, workoutId) {
  * Build a job payload.
  *
  * @param {object} S      the profile's synced state
- * @param {object} opts   { handle, kind, intake?, note?, refine?, previous?, workoutId?, cohort?, lang? }
+ * @param {object} opts   { handle, kind, intake?, note?, refine?, previous?, workoutId?, cohort?, lang?, tz?, now? }
  *
  * `handle` is the opaque per-profile pseudonym the payload carries instead of a uid. It is
  * supplied rather than derived because the two runtimes mint it differently: the server keys
  * an HMAC on its instance secret (api/coach/handle.js), the phone draws a random one once and
  * keeps it. Either way it is 16 characters and never the uid.
+ *
+ * `tz` is the IANA zone of the person asking; `now` pins the clock a test reads `today` from.
  */
 export const TASKS = ['create', 'review', 'debrief', 'ask', 'adapt'];
 // Why someone asks the Coach about an exercise in the middle of a workout (the `adapt` job).
@@ -640,6 +666,11 @@ export function build(S, opts = {}) {
   const custom = customOf(S);
   // The one clock the payload reads, so a test can pin it.
   const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  // The asker's day: opts.tz is the zone the app records for this device, and a job that runs
+  // without a request in front of it passes back the one the state already stores (jobs.js).
+  // Unknown or absent keeps the old UTC day, so nothing changes for a client that sends none.
+  const zone = zoneTag(opts.tz);
+  const clock = clockIn(now, zone);
   const p = {
     coach_contract: CONTRACT,
     task: TASKS.includes(opts.kind) ? opts.kind : 'create',
@@ -653,7 +684,10 @@ export function build(S, opts = {}) {
       effortScale: effortOf(S),
       // Settings → Workout → Automatic warm-ups, what a slot without a choice of its own follows.
       warmups: S.warmupAuto === 'compounds' || S.warmupAuto === 'all' ? S.warmupAuto : 'off',
-      today: iso(new Date(now)),
+      // Read these two, never the day of an earlier answer (common.md, hard rule 8). The zone
+      // itself stays out: it is device data, and the day it produces is all the Coach needs.
+      today: clock.date,
+      weekday: clock.weekday,
       // The provider can search the web for this answer (a chat question with research on).
       ...(opts.web === true && opts.kind === 'ask' ? { web: true } : {})
     },

@@ -13,6 +13,10 @@ import * as jobs from './jobs.js';
 import * as cfgStore from './config.js';
 import { isDue, reviewedAtOf, retryWaiting } from './core/due.js';
 import { baseUrlFor } from './core/providers.js';
+import { zoneOf } from './core/payload.js';
+
+// The zone the app keeps with the person's reminders; null when they never set one.
+const payloadZone = zoneOf;
 
 // Re-exported so nothing that reached it through this module has to move.
 export { isDue };
@@ -73,8 +77,11 @@ export function startCadence(deps) {
         const history = jobs.readUser(user.id).history;
         const reviewedAt = reviewedAtOf(history);
         if (retryWaiting(history)) { why(user.id, 'the last try failed, trying again in a few minutes'); continue; }
-        const tz = coach.cadence?.weekly ? (S.reminder?.tz || 'UTC') : null;
-        const now = tz ? deps.userNow(tz) : null;
+        // The tick reads the person's clock whether or not the cadence uses a weekday slot:
+        // a review due at 23:00 in Tokyo is due, and one queued for the server's midnight was
+        // queued a day early for everyone east of it.
+        const tz = payloadZone(S) || 'UTC';
+        const now = deps.userNow(tz);
         if (!isDue(coach, S, now, reviewedAt, tz)) { why(user.id, ''); continue; }
         why(user.id, '');
         jobs.enqueue(user.id, { kind: 'review', trigger: 'scheduled' });
